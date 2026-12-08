@@ -670,11 +670,12 @@ onBeforeUnmount(() => {
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 @media (max-width: 900px) {
-    .cz-edit-target {
-        flex: 1 1 100%;
+    .cz-preview-pages {
+        overflow-x: auto;
+        scrollbar-width: none;
     }
-    .cz-edit-target-select {
-        width: min(100%, 240px);
+    .cz-preview-pages::-webkit-scrollbar {
+        display: none;
     }
 }
 .cz-drawer-head {

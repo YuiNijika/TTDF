@@ -67,7 +67,7 @@ final class CustomizerTest extends TestCase
         self::assertStringContainsString('table.contents', $source);
     }
 
-    public function testCustomizerPreviewFollowsTheActiveBlockGroup(): void
+    public function testCustomizerPreviewMountsEveryBlockGroup(): void
     {
         $component = $this->source('frontend/options/src/customizer/Customizer.vue');
         $panel = $this->source('frontend/options/src/customizer/components/SettingsPanel.vue');
@@ -78,16 +78,25 @@ final class CustomizerTest extends TestCase
         $customizer = $this->source('vendor/yuinijika/ttdf/core/Theme/Customizer.php');
 
         self::assertStringContainsString('blockFields', $component);
+        self::assertStringContainsString('previewKinds', $component);
         self::assertStringContainsString('activeBlockField', $component);
         self::assertStringContainsString('focus-field', $panel);
-        self::assertStringContainsString('getActiveFieldName', $drag);
+        // Every mapped field is mounted at once; there is no active-target state.
+        self::assertStringContainsString('getTargets', $drag);
+        self::assertStringContainsString('targets', $drag);
+        self::assertStringContainsString('catalogFor', $drag);
         self::assertStringContainsString('data-block-slot', $bridge);
+        self::assertStringContainsString('data-block-field', $bridge);
+        self::assertStringContainsString('ownerOf', $bridge);
         self::assertStringContainsString("Archive_Blocks: { kind: 'archive', slot: 'main' }", $blocks);
         self::assertStringContainsString('payload.previewUrls', $component);
         self::assertStringContainsString('previewUrls?: Record<string, string>', $types);
         self::assertStringContainsString("'customizer.block_fields'", $customizer);
         self::assertStringContainsString("'customizer.preview_urls'", $customizer);
         self::assertStringContainsString("'blockFields' => self::blockFields()", $customizer);
+        // The old single-field picker must not come back.
+        self::assertStringNotContainsString('cz-edit-target', $component);
+        self::assertStringNotContainsString('getActiveFieldName', $drag);
     }
 
     private function source(string $relative): string
