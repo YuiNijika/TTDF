@@ -61,7 +61,7 @@ const config = {
 const themeInfo = {
     themeName: 'TTDF Theme',
     themeVersion: '2.1.0',
-    ttdfVersion: '5.0.9-next',
+    ttdfVersion: '5.1.0-next',
     components: config.components,
     templateSlots: config.templateSlots,
 };

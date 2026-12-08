@@ -150,17 +150,17 @@ final class ViteTest extends TestCase
 
         self::assertStringContainsString(
             '<link rel="stylesheet" href="https://example.test/usr/themes/ttdf/assets/dist/main-def.css'
-            . '?v=5.0.9-next">',
+            . '?v=5.1.0-next">',
             $html
         );
         self::assertStringContainsString(
             '<link rel="stylesheet" href="https://example.test/usr/themes/ttdf/assets/dist/shared-def.css'
-            . '?v=5.0.9-next">',
+            . '?v=5.1.0-next">',
             $html
         );
         self::assertStringContainsString(
             '<link rel="modulepreload" href="https://example.test/usr/themes/ttdf/assets/dist/shared-xyz.js'
-            . '?v=5.0.9-next" crossorigin>',
+            . '?v=5.1.0-next" crossorigin>',
             $html
         );
         self::assertStringContainsString(
@@ -323,7 +323,7 @@ PHP);
         $root = sys_get_temp_dir() . '/ttdf-vite-' . uniqid('', true);
         mkdir($root, 0777, true);
         $files = array_replace([
-            'index.php' => "<?php\n/**\n * @version 5.0.9-next\n */\n",
+            'index.php' => "<?php\n/**\n * @version 5.1.0-next\n */\n",
         ], $files);
 
         foreach ($files as $path => $contents) {

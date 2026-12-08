@@ -10,7 +10,7 @@ declare(strict_types=1);
  *
  * @package TTDF Next
  * @author Yuinijika
- * @version 5.0.9-next
+ * @version 5.1.0-next
  * @link https://github.com/YuiNijika/TTDF
  */
 

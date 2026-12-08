@@ -1,6 +1,6 @@
 {
   "name": "@yuinijika/ttdf-static",
-  "version": "5.0.9-next",
+  "version": "5.1.0-next",
   "private": true,
   "type": "module",
   "description": "Admin UI sources live in frontend/options and build directly into static/.",
