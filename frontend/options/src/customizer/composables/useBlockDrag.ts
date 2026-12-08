@@ -23,6 +23,8 @@ interface BlockDragOptions {
     reorder: (name: string, from: number, to: number) => Promise<void>;
     edit: (index: number, name: string, rect: PreviewBlockRect) => void;
     dismissEditor: () => void;
+    /** Switch the panel to another Blocks field shown in the preview. */
+    onFieldRequest?: (field: string) => void;
 }
 
 export function useBlockDrag(options: BlockDragOptions) {
@@ -34,8 +36,20 @@ export function useBlockDrag(options: BlockDragOptions) {
     const field = computed<SettingsField | null>(() => {
         const active = options.getActiveFieldName?.() ?? '';
         const selected = mappedFields.value.find((item) => item.name === active)?.field;
+        if (selected) {
+            return selected;
+        }
 
-        return selected ?? mappedFields.value[0]?.field ?? pageBlocksField(
+        /*
+         * Global zones (sidebar, rails) default to `kind: any` and may appear
+         * before the page fields in schema order. Opening the customizer must
+         * start on the main column, not on a sidebar widget.
+         */
+        const primary = mappedFields.value.find(
+            (item) => (blockFields.value[item.name]?.slot ?? 'main') === 'main'
+        )?.field;
+
+        return primary ?? mappedFields.value[0]?.field ?? pageBlocksField(
             options.getFields(),
             blockFields.value
         );
@@ -79,6 +93,7 @@ export function useBlockDrag(options: BlockDragOptions) {
         },
         onEdit: options.edit,
         onDismiss: options.dismissEditor,
+        onFieldRequest: options.onFieldRequest,
         onUnavailable: (message) => {
             hint.value = message;
         },

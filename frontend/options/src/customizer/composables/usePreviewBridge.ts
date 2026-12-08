@@ -17,6 +17,12 @@ interface PreviewBridgeOptions {
     onReorder: (from: number, to: number) => void;
     onEdit: (index: number, name: string, rect: PreviewBlockRect) => void;
     onDismiss?: () => void;
+    /**
+     * A preview can show several editable zones at once (main column plus the
+     * sidebar). Clicking a block that belongs to another `Blocks` field asks the
+     * panel to switch to that field instead of silently doing nothing.
+     */
+    onFieldRequest?: (field: string) => void;
     onUnavailable?: (message: string) => void;
 }
 
@@ -35,6 +41,7 @@ const EDIT_CLASS = 'ttdf-preview-edit';
 const EDITABLE_CLASS = 'ttdf-editable-block';
 const FIELD_CLASS = 'ttdf-editable-field';
 const EDITING_CLASS = 'ttdf-editing';
+const FOREIGN_CLASS = 'ttdf-preview-foreign';
 const DRAGGING_CLASS = 'ttdf-dragging';
 const DROP_CLASS = 'ttdf-drop-target';
 
@@ -100,6 +107,37 @@ function injectStyle(doc: Document): void {
 [data-block].${EDITABLE_CLASS}.${DROP_CLASS} {
     outline: 2px solid #18181b;
     outline-offset: -2px;
+}
+[data-block].${FOREIGN_CLASS} {
+    cursor: pointer;
+    outline: 1px dashed rgba(24, 24, 27, 0.3);
+    outline-offset: -1px;
+}
+[data-block].${FOREIGN_CLASS}:hover {
+    outline-color: rgba(24, 24, 27, 0.55);
+}
+[data-block].${FOREIGN_CLASS}::before {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 59;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.95);
+    color: #52525b;
+    font-size: 10px;
+    line-height: 1.6;
+    letter-spacing: 0.04em;
+    content: "点击编辑";
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+[data-block].${FOREIGN_CLASS}:hover::before {
+    opacity: 1;
+}
+[data-block].${FOREIGN_CLASS} {
+    position: relative;
 }
 .${TOOLBAR_CLASS} {
     position: absolute;
@@ -184,11 +222,13 @@ function installPreviewEditing(
     frame: HTMLIFrameElement,
     expectedKind: string,
     expectedSlot: string,
+    expectedField: string,
     labels: Record<string, string>,
     hasEditor: (name: string) => boolean,
     onReorder: (from: number, to: number) => void,
     onEdit: (index: number, name: string, rect: PreviewBlockRect) => void,
-    onDismiss?: () => void
+    onDismiss?: () => void,
+    onFieldRequest?: (field: string) => void
 ): PreviewEditingResult {
     let doc: Document | null = null;
     try {
@@ -231,15 +271,38 @@ function installPreviewEditing(
     }
 
     const mounted = new Map<HTMLElement, Mounted>();
+    const foreignHandlers = new Map<HTMLElement, () => void>();
     let editing: number | null = null;
     let dragFrom: number | null = null;
     let disposed = false;
     let lastReason = '';
 
     const kindMatches = (): boolean => {
+        if (expectedKind === '' || expectedKind === 'any') {
+            return true;
+        }
+
         const currentKind = doc?.querySelector('[data-kind]')?.getAttribute('data-kind') ?? '';
 
-        return expectedKind === '' || currentKind === expectedKind;
+        return currentKind === expectedKind;
+    };
+
+    const blockField = (block: HTMLElement): string => (
+        block.getAttribute('data-block-field') ?? ''
+    );
+
+    /**
+     * Blocks owned by another field are still clickable: the click asks the
+     * customizer to switch fields rather than starting a drag from the wrong
+     * array.
+     */
+    const isForeign = (block: HTMLElement): boolean => {
+        const owner = blockField(block);
+
+        return onFieldRequest !== undefined
+            && owner !== ''
+            && expectedField !== ''
+            && owner !== expectedField;
     };
 
     const slotMatches = (block: HTMLElement): boolean => {
@@ -403,7 +466,42 @@ function installPreviewEditing(
             return;
         }
 
-        const blocks = blockElements(doc as Document).filter(slotMatches);
+        /*
+         * Foreign blocks are collected before the slot filter: a sidebar widget
+         * lives in another slot but must stay clickable, otherwise the user can
+         * never switch from the main column to the sidebar.
+         */
+        const all = blockElements(doc as Document);
+        const foreign = all.filter((block) => isForeign(block));
+        const blocks = all.filter((block) => !isForeign(block) && slotMatches(block));
+
+        foreignHandlers.forEach((off, block) => {
+            if (!foreign.includes(block)) {
+                off();
+                foreignHandlers.delete(block);
+                block.classList.remove(FOREIGN_CLASS);
+            }
+        });
+
+        foreign.forEach((block) => {
+            if (foreignHandlers.has(block)) {
+                return;
+            }
+
+            const owner = blockField(block);
+            const onClick = (event: MouseEvent) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onFieldRequest?.(owner);
+            };
+
+            block.classList.add(FOREIGN_CLASS);
+            block.addEventListener('click', onClick, true);
+            foreignHandlers.set(block, () => {
+                block.removeEventListener('click', onClick, true);
+            });
+        });
+
         const alive = new Set(blocks);
         mounted.forEach((item, block) => {
             if (!alive.has(block)) {
@@ -487,6 +585,11 @@ function installPreviewEditing(
             doc?.removeEventListener('click', onDocumentClick, true);
             mounted.forEach((item) => item.cleanup());
             mounted.clear();
+            foreignHandlers.forEach((off, block) => {
+                off();
+                block.classList.remove(FOREIGN_CLASS);
+            });
+            foreignHandlers.clear();
         },
     };
 }
@@ -509,11 +612,13 @@ export function usePreviewBridge(options: PreviewBridgeOptions) {
             frame,
             options.getExpectedKind(),
             options.getExpectedSlot?.() ?? '',
+            options.getFieldName(),
             options.getLabels(),
             options.hasEditor,
             options.onReorder,
             options.onEdit,
-            options.onDismiss
+            options.onDismiss,
+            options.onFieldRequest
         );
         editing = result;
         if (result.count === 0 && result.reason) {

@@ -83,10 +83,14 @@ const resolvePreview = (raw: string): string => {
 // Each block field can target a different page type and column. The customizer
 // previews the field the user just clicked, so several `Blocks` fields can
 // share one settings section without fighting over the preview.
+// Global zones such as the sidebar are declared as `kind: 'any'`: they render
+// on every page type, so the preview keeps whatever page the user was on.
+const previewKind = ref('home');
 const previewUrl = computed(() => {
     const previews = payload.previewUrls ?? {};
     const field = dragField.value?.name ?? activeBlockField.value;
-    const kind = blockFields.value[field]?.kind ?? 'home';
+    const declared = blockFields.value[field]?.kind ?? 'home';
+    const kind = declared === 'any' ? previewKind.value : declared;
     const raw = String(previews[kind] || previews.home || payload.siteUrl || '/');
 
     return resolvePreview(raw);
@@ -157,6 +161,7 @@ const drag = useBlockDrag({
             closeEditor();
         }
     },
+    onFieldRequest: (name) => focusBlockField(name),
 });
 const dragStatus = drag.status;
 const dragHint = drag.hint;
@@ -168,12 +173,22 @@ const activeTargetName = computed(() => {
 
     return blockTargets.value[0]?.name ?? '';
 });
+// Global zones (`kind: any`) keep previewing the last concrete page type.
+watch(activeTargetName, (name) => {
+    const kind = blockFields.value[name]?.kind ?? '';
+    if (kind !== '' && kind !== 'any') {
+        previewKind.value = kind;
+    }
+}, { immediate: true });
 const slotLabel = (slot: string): string => {
     if (slot === 'left') {
         return '左侧栏';
     }
     if (slot === 'right') {
         return '右侧栏';
+    }
+    if (slot === 'sidebar') {
+        return '侧栏';
     }
 
     return '主区域';
@@ -184,7 +199,12 @@ const openMenu = () => {
     drawerOpen.value = true;
 };
 const focusBlockField = (name: string) => {
-    if (blockFields.value[name] === undefined || name === activeBlockField.value) {
+    if (blockFields.value[name] === undefined) {
+        return;
+    }
+    // Reveal the owning section even when the field is already active.
+    revealBlockField(name);
+    if (name === activeBlockField.value) {
         return;
     }
     closeEditor(false);
@@ -231,6 +251,29 @@ const closeEditor = (flush = true) => {
     drag.markEditing(null);
 };
 
+/**
+ * Jump the settings panel to the section that owns a Blocks field, so editing a
+ * widget in the preview also reveals its controls (WordPress behaviour).
+ */
+const revealBlockField = (name: string) => {
+    for (const tab of tabs.value) {
+        for (const section of tab.sections) {
+            const owns = (section.fields ?? []).some((field) => field.name === name);
+            if (!owns) {
+                continue;
+            }
+            if (activeTab.value !== tab.id) {
+                selectTab(tab.id);
+            }
+            if (activeSection.value !== section.id) {
+                selectSection(section.id);
+            }
+
+            return;
+        }
+    }
+};
+
 const selectBlockTarget = (value: unknown) => {
     const name = String(value || '');
     if (
@@ -243,6 +286,7 @@ const selectBlockTarget = (value: unknown) => {
 
     closeEditor(false);
     activeBlockField.value = name;
+    revealBlockField(name);
 };
 
 const repositionEditor = () => {
