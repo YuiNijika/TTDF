@@ -59,15 +59,18 @@ const drawerTab = ref<'nav' | 'settings'>('nav');
 const previewKey = ref(0);
 const device = ref<PreviewDevice>('desktop');
 const previewStage = ref<{ getFrame: () => HTMLIFrameElement | null } | null>(null);
-const editing = ref<{ index: number; name: string; rect: PreviewBlockRect } | null>(null);
+const editing = ref<{
+    field: string;
+    index: number;
+    name: string;
+    rect: PreviewBlockRect;
+} | null>(null);
 const activeBlockField = ref('');
 
 const previewWidth = computed(() => (
     device.value === 'mobile' ? '390px' : device.value === 'tablet' ? '834px' : '100%'
 ));
-const dragField = computed(() => drag.field.value);
 const blockFields = computed<BlockFieldMap>(() => normalizeBlockTargets(payload.blockFields));
-const blockTargets = computed(() => mappedBlockFields(allFields.value, blockFields.value));
 // Resolve every preview target against the admin origin. A `siteUrl` on a
 // different host/port would make the iframe cross-origin, `contentDocument`
 // null, and the bridge could not inject the drag/edit toolbar at all.
@@ -85,26 +88,32 @@ const resolvePreview = (raw: string): string => {
 // share one settings section without fighting over the preview.
 // Global zones such as the sidebar are declared as `kind: 'any'`: they render
 // on every page type, so the preview keeps whatever page the user was on.
+// The preview is a real page: switching it is navigation, not target picking.
 const previewKind = ref('home');
+const previewKinds = computed(() => {
+    const previews = payload.previewUrls ?? {};
+
+    return ['home', 'archive', 'post', 'page', 'notfound']
+        .filter((kind) => typeof previews[kind] === 'string' && previews[kind] !== '')
+        .map((kind) => ({ id: kind, label: previewKindLabel(kind) }));
+});
 const previewUrl = computed(() => {
     const previews = payload.previewUrls ?? {};
-    const field = dragField.value?.name ?? activeBlockField.value;
-    const declared = blockFields.value[field]?.kind ?? 'home';
-    const kind = declared === 'any' ? previewKind.value : declared;
-    const raw = String(previews[kind] || previews.home || payload.siteUrl || '/');
+    const raw = String(previews[previewKind.value] || previews.home || payload.siteUrl || '/');
 
     return resolvePreview(raw);
 });
-const editingBlocks = computed(() => {
-    const name = dragField.value?.name;
-
-    return name ? normalizeBlockEntries(values[name]) : [];
-});
+function previewKindLabel(kind: string): string {
+    return { home: '首页', archive: '归档', post: '文章', page: '独立页面', notfound: '404' }[kind] ?? kind;
+}
+const editingBlocks = computed(() => (
+    editing.value ? normalizeBlockEntries(values[editing.value.field]) : []
+));
 const editingEntry = computed(() => (
     editing.value ? editingBlocks.value[editing.value.index] ?? null : null
 ));
 const editingMeta = computed(() => (
-    editing.value ? drag.catalog.value[editing.value.name] ?? null : null
+    editing.value ? drag.catalogFor(editing.value.field)[editing.value.name] ?? null : null
 ));
 const editingAnchor = computed(() => {
     const rect = editing.value?.rect;
@@ -135,25 +144,26 @@ let repositionTimer: number | null = null;
 const drag = useBlockDrag({
     getFields: () => allFields.value,
     getBlockFields: () => blockFields.value,
-    getActiveFieldName: () => activeBlockField.value,
     getFrame: () => previewStage.value?.getFrame() ?? null,
     previewOpen: () => previewOpen.value,
     reloadPreview: () => {
         previewKey.value += 1;
     },
-    reorder: async (name, from, to) => {
+    reorder: async (field, from, to) => {
         closeEditor(false);
-        updateValue(name, reorderBlockEntries(values[name], from, to));
+        updateValue(field, reorderBlockEntries(values[field], from, to));
         await save(true);
     },
-    edit: (index, name, rect) => {
+    edit: (field, index, name, rect) => {
         repositionAttempts = 0;
         if (repositionTimer !== null) {
             window.clearTimeout(repositionTimer);
             repositionTimer = null;
         }
-        editing.value = { index, name, rect };
-        drag.markEditing(index);
+        editing.value = { field, index, name, rect };
+        activeBlockField.value = field;
+        revealBlockField(field);
+        drag.markEditing(field, index);
         bindPreviewViewport();
     },
     dismissEditor: () => {
@@ -161,54 +171,13 @@ const drag = useBlockDrag({
             closeEditor();
         }
     },
-    onFieldRequest: (name) => focusBlockField(name),
 });
 const dragStatus = drag.status;
+const hasTargets = computed(() => drag.targets.value.length > 0);
 const dragHint = drag.hint;
-const activeTargetName = computed(() => {
-    const current = activeBlockField.value || drag.field.value?.name || '';
-    if (blockTargets.value.some((target) => target.name === current)) {
-        return current;
-    }
-
-    return blockTargets.value[0]?.name ?? '';
-});
-// Global zones (`kind: any`) keep previewing the last concrete page type.
-watch(activeTargetName, (name) => {
-    const kind = blockFields.value[name]?.kind ?? '';
-    if (kind !== '' && kind !== 'any') {
-        previewKind.value = kind;
-    }
-}, { immediate: true });
-const slotLabel = (slot: string): string => {
-    if (slot === 'left') {
-        return '左侧栏';
-    }
-    if (slot === 'right') {
-        return '右侧栏';
-    }
-    if (slot === 'sidebar') {
-        return '侧栏';
-    }
-
-    return '主区域';
-};
-
 const openMenu = () => {
     drawerTab.value = 'nav';
     drawerOpen.value = true;
-};
-const focusBlockField = (name: string) => {
-    if (blockFields.value[name] === undefined) {
-        return;
-    }
-    // Reveal the owning section even when the field is already active.
-    revealBlockField(name);
-    if (name === activeBlockField.value) {
-        return;
-    }
-    closeEditor(false);
-    activeBlockField.value = name;
 };
 const selectDrawerTab = (id: string) => {
     selectTab(id);
@@ -248,7 +217,7 @@ const closeEditor = (flush = true) => {
         }
     }
     editing.value = null;
-    drag.markEditing(null);
+    drag.markEditing('', null);
 };
 
 /**
@@ -274,28 +243,13 @@ const revealBlockField = (name: string) => {
     }
 };
 
-const selectBlockTarget = (value: unknown) => {
-    const name = String(value || '');
-    if (
-        name === ''
-        || name === activeTargetName.value
-        || !blockTargets.value.some((target) => target.name === name)
-    ) {
-        return;
-    }
-
-    closeEditor(false);
-    activeBlockField.value = name;
-    revealBlockField(name);
-};
-
 const repositionEditor = () => {
     const current = editing.value;
     if (!current) {
         return;
     }
 
-    const rect = drag.blockRect(current.index);
+    const rect = drag.blockRect(current.field, current.index);
     if (!rect || (rect.width <= 0 && rect.height <= 0)) {
         // A preview refresh briefly replaces the block nodes. Keep the editor
         // open and retry before treating the block as removed.
@@ -353,7 +307,7 @@ const onPreviewLoad = () => {
 };
 
 const updateEditingData = (name: string, value: unknown) => {
-    const field = dragField.value?.name;
+    const field = editing.value?.field;
     const current = editing.value;
     if (!field || !current) {
         return;
@@ -365,7 +319,7 @@ const updateEditingData = (name: string, value: unknown) => {
 };
 
 const updateEditingVariant = (variant: string) => {
-    const field = dragField.value?.name;
+    const field = editing.value?.field;
     const current = editing.value;
     if (!field || !current) {
         return;
@@ -390,7 +344,10 @@ const save = (reloadPreview = true, silent = false): Promise<boolean> => {
             dragHint.value = '已保存';
             if (reloadPreview) {
                 await drag.requestRefresh();
-                drag.markEditing(editing.value?.index ?? null);
+                drag.markEditing(
+                    editing.value?.field ?? '',
+                    editing.value?.index ?? null
+                );
                 repositionEditor();
             }
             if (!silent) {
@@ -434,13 +391,23 @@ watch(currentSection, (section) => {
         return field.type === 'Blocks' && blockFields.value[name] !== undefined;
     });
     const name = String(candidate?.name || '');
-    if (name === '' || name === activeTargetName.value) {
+    if (name === '') {
         return;
     }
 
-    closeEditor(false);
+    // Browsing the panel only moves the focus ring; every Blocks field stays
+    // editable in the preview regardless of the visible section.
     activeBlockField.value = name;
 });
+
+const focusBlockField = (name: string) => {
+    if (blockFields.value[name] === undefined) {
+        return;
+    }
+
+    activeBlockField.value = name;
+    revealBlockField(name);
+};
 
 const onKeydown = (event: KeyboardEvent) => {
     if (event.key === 'Escape' && editing.value) {
@@ -513,28 +480,23 @@ onBeforeUnmount(() => {
                 :key="previewKey"
                 :url="previewUrl"
                 :width="previewWidth"
-                :toolbar="blockTargets.length > 0 || dragStatus !== ''"
+                :toolbar="hasTargets || dragStatus !== ''"
                 @load="onPreviewLoad"
             >
                 <template #toolbar>
-                    <div class="cz-edit-target">
-                        <span class="cz-edit-target-label">编辑目标</span>
-                        <a-select
-                            v-if="blockTargets.length > 0"
-                            :model-value="activeTargetName"
-                            size="small"
-                            class="cz-edit-target-select"
-                            aria-label="选择预览编辑目标"
-                            @change="selectBlockTarget"
+                    <div class="cz-preview-pages" role="tablist" aria-label="预览页面">
+                        <button
+                            v-for="kind in previewKinds"
+                            :key="kind.id"
+                            type="button"
+                            role="tab"
+                            :aria-selected="previewKind === kind.id"
+                            class="cz-preview-page"
+                            :class="{ 'is-active': previewKind === kind.id }"
+                            @click="previewKind = kind.id as typeof previewKind"
                         >
-                            <a-option
-                                v-for="target in blockTargets"
-                                :key="target.name"
-                                :value="target.name"
-                            >
-                                {{ target.label }} · {{ slotLabel(target.slot) }}
-                            </a-option>
-                        </a-select>
+                            {{ kind.label }}
+                        </button>
                     </div>
                     <span class="cz-drag-status">{{ dragStatus }}</span>
                 </template>
@@ -679,20 +641,33 @@ onBeforeUnmount(() => {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.cz-edit-target {
-    display: flex;
+.cz-preview-pages {
+    display: inline-flex;
     min-width: 0;
     align-items: center;
-    gap: 8px;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--cz-surface-2, rgba(0, 0, 0, 0.04));
 }
-.cz-edit-target-label {
-    flex: none;
+.cz-preview-page {
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
     color: var(--cz-muted);
-    font-size: 11px;
-    letter-spacing: 0.04em;
+    font-size: 11.5px;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
 }
-.cz-edit-target-select {
-    width: 210px;
+.cz-preview-page:hover {
+    color: var(--cz-fg);
+}
+.cz-preview-page.is-active {
+    background: var(--cz-surface, #fff);
+    color: var(--cz-fg);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
 }
 @media (max-width: 900px) {
     .cz-edit-target {

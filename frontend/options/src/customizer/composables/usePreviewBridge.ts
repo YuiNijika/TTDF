@@ -7,22 +7,21 @@ export interface PreviewBlockRect {
     height: number;
 }
 
+/** A `Blocks` field the preview may edit, resolved by slot and page kind. */
+export interface PreviewTarget {
+    name: string;
+    kind: string;
+    slot: string;
+}
+
 interface PreviewBridgeOptions {
     getFrame: () => HTMLIFrameElement | null;
-    getFieldName: () => string;
-    getExpectedKind: () => string;
-    getExpectedSlot?: () => string;
-    getLabels: () => Record<string, string>;
-    hasEditor: (name: string) => boolean;
-    onReorder: (from: number, to: number) => void;
-    onEdit: (index: number, name: string, rect: PreviewBlockRect) => void;
+    getTargets: () => PreviewTarget[];
+    getLabels: (field: string) => Record<string, string>;
+    hasEditor: (field: string, block: string) => boolean;
+    onReorder: (field: string, from: number, to: number) => void;
+    onEdit: (field: string, index: number, block: string, rect: PreviewBlockRect) => void;
     onDismiss?: () => void;
-    /**
-     * A preview can show several editable zones at once (main column plus the
-     * sidebar). Clicking a block that belongs to another `Blocks` field asks the
-     * panel to switch to that field instead of silently doing nothing.
-     */
-    onFieldRequest?: (field: string) => void;
     onUnavailable?: (message: string) => void;
 }
 
@@ -30,8 +29,8 @@ interface PreviewEditingResult {
     cleanup: () => void;
     count: number;
     reason?: string;
-    markEditing?: (index: number | null) => void;
-    blockRect?: (index: number) => PreviewBlockRect | null;
+    markEditing?: (field: string, index: number | null) => void;
+    blockRect?: (field: string, index: number) => PreviewBlockRect | null;
 }
 
 const STYLE_ID = 'ttdf-preview-editing-style';
@@ -41,7 +40,6 @@ const EDIT_CLASS = 'ttdf-preview-edit';
 const EDITABLE_CLASS = 'ttdf-editable-block';
 const FIELD_CLASS = 'ttdf-editable-field';
 const EDITING_CLASS = 'ttdf-editing';
-const FOREIGN_CLASS = 'ttdf-preview-foreign';
 const DRAGGING_CLASS = 'ttdf-dragging';
 const DROP_CLASS = 'ttdf-drop-target';
 
@@ -108,37 +106,6 @@ function injectStyle(doc: Document): void {
     outline: 2px solid #18181b;
     outline-offset: -2px;
 }
-[data-block].${FOREIGN_CLASS} {
-    cursor: pointer;
-    outline: 1px dashed rgba(24, 24, 27, 0.3);
-    outline-offset: -1px;
-}
-[data-block].${FOREIGN_CLASS}:hover {
-    outline-color: rgba(24, 24, 27, 0.55);
-}
-[data-block].${FOREIGN_CLASS}::before {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    z-index: 59;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.95);
-    color: #52525b;
-    font-size: 10px;
-    line-height: 1.6;
-    letter-spacing: 0.04em;
-    content: "点击编辑";
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 120ms ease;
-}
-[data-block].${FOREIGN_CLASS}:hover::before {
-    opacity: 1;
-}
-[data-block].${FOREIGN_CLASS} {
-    position: relative;
-}
 .${TOOLBAR_CLASS} {
     position: absolute;
     top: 8px;
@@ -169,32 +136,22 @@ function injectStyle(doc: Document): void {
     cursor: pointer;
     vertical-align: top;
 }
-.${EDIT_CLASS} {
-    margin-left: 4px;
-}
 .${HANDLE_CLASS} {
     cursor: grab;
 }
 .${HANDLE_CLASS}:active {
     cursor: grabbing;
 }
-.${HANDLE_CLASS}:hover,
-.${EDIT_CLASS}:hover {
-    border-color: #18181b;
-    color: #18181b;
-}
-.${HANDLE_CLASS} svg {
-    display: block;
-    width: 15px;
-    height: 15px;
-    margin: 7px auto 0;
-    fill: currentColor;
-}
+.${HANDLE_CLASS} svg,
 .${EDIT_CLASS} svg {
-    display: block;
     width: 16px;
     height: 16px;
     margin: 6px auto 0;
+    fill: currentColor;
+    stroke: currentColor;
+}
+.${EDIT_CLASS} {
+    margin-left: 4px;
 }
 @media (prefers-reduced-motion: reduce) {
     .${TOOLBAR_CLASS} {
@@ -208,9 +165,8 @@ function injectStyle(doc: Document): void {
 function blockElements(doc: Document): HTMLElement[] {
     return Array.from(doc.querySelectorAll<HTMLElement>('[data-block]'))
         .filter((element) => element.closest('[data-block]') === element)
-        // Negative indices are server-rendered legacy blocks without a
-        // matching entry in the settings array, so they cannot be edited or
-        // reordered safely.
+        // Negative indices are server-rendered legacy blocks without a matching
+        // entry in the settings array, so they cannot be edited safely.
         .filter((element) => Number(element.getAttribute('data-block-index') ?? '0') >= 0);
 }
 
@@ -218,17 +174,20 @@ function blockSlot(block: HTMLElement): string {
     return block.closest('[data-block-slot]')?.getAttribute('data-block-slot') ?? '';
 }
 
+function documentKind(doc: Document): string {
+    const kind = doc.querySelector('[data-kind]')?.getAttribute('data-kind') ?? '';
+
+    return kind === '404' ? 'notfound' : kind;
+}
+
 function installPreviewEditing(
     frame: HTMLIFrameElement,
-    expectedKind: string,
-    expectedSlot: string,
-    expectedField: string,
-    labels: Record<string, string>,
-    hasEditor: (name: string) => boolean,
-    onReorder: (from: number, to: number) => void,
-    onEdit: (index: number, name: string, rect: PreviewBlockRect) => void,
-    onDismiss?: () => void,
-    onFieldRequest?: (field: string) => void
+    targets: PreviewTarget[],
+    labels: (field: string) => Record<string, string>,
+    hasEditor: (field: string, block: string) => boolean,
+    onReorder: (field: string, from: number, to: number) => void,
+    onEdit: (field: string, index: number, block: string, rect: PreviewBlockRect) => void,
+    onDismiss?: () => void
 ): PreviewEditingResult {
     let doc: Document | null = null;
     try {
@@ -241,26 +200,45 @@ function installPreviewEditing(
         };
     }
 
-    if (!doc) {
-        return {
-            cleanup: () => {},
-            count: 0,
-            reason: '预览页与后台地址不同源，无法注入按钮。请用与站点地址一致的域名打开后台。',
-        };
-    }
-
-    if (!doc.body) {
+    if (!doc || !doc.body) {
         return { cleanup: () => {}, count: 0, reason: '预览页还没有加载完成。' };
     }
-
-    injectStyle(doc);
 
     const win = doc.defaultView;
     if (!win) {
         return { cleanup: () => {}, count: 0, reason: '预览页还没有加载完成。' };
     }
 
+    injectStyle(doc);
+
+    /**
+     * Every rendered block belongs to exactly one `Blocks` field: either the
+     * field the theme declares on the element, or the field mapped to that
+     * slot for the page kind currently on screen.
+     */
+    const ownerOf = (block: HTMLElement): PreviewTarget | null => {
+        const explicit = block.getAttribute('data-block-field') ?? '';
+        if (explicit !== '') {
+            const declared = targets.find((target) => target.name === explicit);
+            if (declared) {
+                return declared;
+            }
+        }
+
+        const slot = blockSlot(block) === '' ? 'main' : blockSlot(block);
+        const current = documentKind(doc as Document);
+        const onPage = targets.find(
+            (target) => target.slot === slot && (target.kind === current || target.kind === 'any')
+        );
+        if (onPage) {
+            return onPage;
+        }
+
+        return targets.find((target) => target.slot === slot && target.kind === 'any') ?? null;
+    };
+
     interface Mounted {
+        field: string;
         index: number;
         name: string;
         block: HTMLElement;
@@ -271,62 +249,27 @@ function installPreviewEditing(
     }
 
     const mounted = new Map<HTMLElement, Mounted>();
-    const foreignHandlers = new Map<HTMLElement, () => void>();
-    let editing: number | null = null;
+    let editing: { field: string; index: number } | null = null;
     let dragFrom: number | null = null;
+    let dragField = '';
     let disposed = false;
     let lastReason = '';
 
-    const kindMatches = (): boolean => {
-        if (expectedKind === '' || expectedKind === 'any') {
-            return true;
-        }
-
-        const currentKind = doc?.querySelector('[data-kind]')?.getAttribute('data-kind') ?? '';
-
-        return currentKind === expectedKind;
-    };
-
-    const blockField = (block: HTMLElement): string => (
-        block.getAttribute('data-block-field') ?? ''
-    );
-
-    /**
-     * Blocks owned by another field are still clickable: the click asks the
-     * customizer to switch fields rather than starting a drag from the wrong
-     * array.
-     */
-    const isForeign = (block: HTMLElement): boolean => {
-        const owner = blockField(block);
-
-        return onFieldRequest !== undefined
-            && owner !== ''
-            && expectedField !== ''
-            && owner !== expectedField;
-    };
-
-    const slotMatches = (block: HTMLElement): boolean => {
-        if (expectedSlot === '') {
-            return true;
-        }
-        const slot = blockSlot(block);
-
-        return expectedSlot === 'main' ? slot === '' || slot === 'main' : slot === expectedSlot;
-    };
-
-    const mount = (block: HTMLElement, position: number): Mounted | null => {
+    const mount = (block: HTMLElement, owner: PreviewTarget): Mounted | null => {
         const existing = mounted.get(block);
         if (existing) {
             return existing;
         }
 
-        const index = Number(block.getAttribute('data-block-index') || position);
+        const index = Number(block.getAttribute('data-block-index') || '0');
         const name = block.getAttribute('data-block') ?? '';
-        const label = labels[name] || name || '区块';
+        const label = labels(owner.name)[name] || name || '区块';
+        const editable = hasEditor(owner.name, name);
+
         block.classList.add(EDITABLE_CLASS);
         block.setAttribute('data-ttdf-order', String(index));
         block.setAttribute('data-ttdf-label', label);
-        if (hasEditor(name)) {
+        if (editable) {
             block.classList.add(FIELD_CLASS);
         }
 
@@ -337,29 +280,28 @@ function installPreviewEditing(
         handle.type = 'button';
         handle.className = HANDLE_CLASS;
         handle.draggable = true;
-        handle.title = '拖动「' + label + '」调整顺序';
-        handle.setAttribute('aria-label', '拖动「' + label + '」调整顺序');
+        handle.title = `拖动「${label}」调整顺序`;
+        handle.setAttribute('aria-label', `拖动「${label}」调整顺序`);
         handle.innerHTML = HANDLE_SVG;
         toolbar.appendChild(handle);
 
-        const edit = hasEditor(name) ? doc.createElement('button') : null;
+        const edit = editable ? doc.createElement('button') : null;
         if (edit) {
             edit.type = 'button';
             edit.className = EDIT_CLASS;
             edit.draggable = false;
-            edit.title = '编辑「' + label + '」内容';
-            edit.setAttribute('aria-label', '编辑「' + label + '」内容');
+            edit.title = `编辑「${label}」内容`;
+            edit.setAttribute('aria-label', `编辑「${label}」内容`);
             edit.innerHTML = EDIT_SVG;
             toolbar.appendChild(edit);
         }
-
         block.insertBefore(toolbar, block.firstChild);
 
         const onEditClick = (event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
             const rect = block.getBoundingClientRect();
-            onEdit(index, name, {
+            onEdit(owner.name, index, name, {
                 left: rect.left,
                 top: rect.top,
                 width: rect.width,
@@ -369,6 +311,7 @@ function installPreviewEditing(
 
         const onDragStart = (event: DragEvent) => {
             dragFrom = index;
+            dragField = owner.name;
             block.classList.add(DRAGGING_CLASS);
             if (event.dataTransfer) {
                 event.dataTransfer.effectAllowed = 'move';
@@ -377,13 +320,16 @@ function installPreviewEditing(
         };
 
         const onDragEnd = () => {
-            dragFrom = null;
             block.classList.remove(DRAGGING_CLASS);
             mounted.forEach((item) => item.block.classList.remove(DROP_CLASS));
+            dragFrom = null;
+            dragField = '';
         };
 
         const onDragOver = (event: DragEvent) => {
-            if (dragFrom === null) {
+            // A drop only makes sense inside the same field; crossing fields
+            // would move an entry between two unrelated arrays.
+            if (dragFrom === null || dragField !== owner.name) {
                 return;
             }
             event.preventDefault();
@@ -404,8 +350,9 @@ function installPreviewEditing(
                 : dragFrom;
             mounted.forEach((item) => item.block.classList.remove(DROP_CLASS));
             dragFrom = null;
-            if (isFinite(from) && from >= 0 && from !== index) {
-                onReorder(from, index);
+            dragField = '';
+            if (Number.isFinite(from) && from >= 0 && from !== index) {
+                onReorder(owner.name, from, index);
             }
         };
 
@@ -419,6 +366,7 @@ function installPreviewEditing(
         }
 
         const item: Mounted = {
+            field: owner.name,
             index,
             name,
             block,
@@ -458,64 +406,41 @@ function installPreviewEditing(
             return;
         }
 
-        if (!kindMatches()) {
-            mounted.forEach((item) => item.cleanup());
-            mounted.clear();
-            lastReason = '当前预览页与所选分组不一致，切换分组后再编辑。';
-
-            return;
-        }
-
-        /*
-         * Foreign blocks are collected before the slot filter: a sidebar widget
-         * lives in another slot but must stay clickable, otherwise the user can
-         * never switch from the main column to the sidebar.
-         */
-        const all = blockElements(doc as Document);
-        const foreign = all.filter((block) => isForeign(block));
-        const blocks = all.filter((block) => !isForeign(block) && slotMatches(block));
-
-        foreignHandlers.forEach((off, block) => {
-            if (!foreign.includes(block)) {
-                off();
-                foreignHandlers.delete(block);
-                block.classList.remove(FOREIGN_CLASS);
-            }
-        });
-
-        foreign.forEach((block) => {
-            if (foreignHandlers.has(block)) {
-                return;
-            }
-
-            const owner = blockField(block);
-            const onClick = (event: MouseEvent) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onFieldRequest?.(owner);
-            };
-
-            block.classList.add(FOREIGN_CLASS);
-            block.addEventListener('click', onClick, true);
-            foreignHandlers.set(block, () => {
-                block.removeEventListener('click', onClick, true);
-            });
-        });
-
+        const blocks = blockElements(doc as Document);
         const alive = new Set(blocks);
+
         mounted.forEach((item, block) => {
             if (!alive.has(block)) {
                 item.cleanup();
                 mounted.delete(block);
             }
         });
-        blocks.forEach((block, position) => {
-            const item = mount(block, position);
-            if (item && item.toolbar.parentNode !== block) {
+
+        let count = 0;
+        blocks.forEach((block) => {
+            const owner = ownerOf(block);
+            if (!owner) {
+                const stale = mounted.get(block);
+                if (stale) {
+                    stale.cleanup();
+                    mounted.delete(block);
+                }
+
+                return;
+            }
+
+            const item = mount(block, owner);
+            if (!item) {
+                return;
+            }
+
+            count += 1;
+            if (item.toolbar.parentNode !== block) {
                 block.insertBefore(item.toolbar, block.firstChild);
             }
         });
-        lastReason = mounted.size === 0 ? '当前预览页没有可编辑区块。' : '';
+
+        lastReason = count === 0 ? '当前预览页没有可编辑区块。' : '';
     };
 
     const scheduleReconcile = () => {
@@ -524,7 +449,7 @@ function installPreviewEditing(
 
     const onDocumentClick = (event: Event) => {
         const target = event.target;
-        if (target instanceof Element && target.closest('.' + EDIT_CLASS + ', .' + HANDLE_CLASS)) {
+        if (target instanceof Element && target.closest(`.${EDIT_CLASS}, .${HANDLE_CLASS}`)) {
             return;
         }
         onDismiss?.();
@@ -535,17 +460,18 @@ function installPreviewEditing(
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-block', 'data-block-index'],
+        attributeFilter: ['data-block', 'data-block-index', 'data-kind'],
     });
 
     doc.addEventListener('click', onDocumentClick, true);
 
     reconcile();
 
-    const markEditing = (index: number | null) => {
-        editing = index;
+    const markEditing = (field: string, index: number | null) => {
+        editing = index === null ? null : { field, index };
         mounted.forEach((item) => {
-            if (item.index === index) {
+            const active = editing !== null && item.field === editing.field && item.index === editing.index;
+            if (active) {
                 item.block.classList.add(EDITING_CLASS);
                 item.toolbar.classList.add('is-active');
             } else {
@@ -555,19 +481,16 @@ function installPreviewEditing(
         });
     };
 
-    const blockRect = (index: number): PreviewBlockRect | null => {
-        const found = Array.from(mounted.values()).find((item) => item.index === index);
+    const blockRect = (field: string, index: number): PreviewBlockRect | null => {
+        const found = Array.from(mounted.values()).find(
+            (item) => item.field === field && item.index === index
+        );
         if (!found) {
             return null;
         }
         const rect = found.block.getBoundingClientRect();
 
-        return {
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            height: rect.height,
-        };
+        return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
     };
 
     return {
@@ -585,18 +508,13 @@ function installPreviewEditing(
             doc?.removeEventListener('click', onDocumentClick, true);
             mounted.forEach((item) => item.cleanup());
             mounted.clear();
-            foreignHandlers.forEach((off, block) => {
-                off();
-                block.classList.remove(FOREIGN_CLASS);
-            });
-            foreignHandlers.clear();
         },
     };
 }
 
 export function usePreviewBridge(options: PreviewBridgeOptions) {
     let editing: PreviewEditingResult | null = null;
-    let editingIndex: number | null = null;
+    let editingIndex: { field: string; index: number } | null = null;
     const pending = new Map<string, (ok: boolean) => void>();
 
     const install = (): number => {
@@ -604,40 +522,38 @@ export function usePreviewBridge(options: PreviewBridgeOptions) {
         editing = null;
 
         const frame = options.getFrame();
-        if (!frame || options.getFieldName() === '' || options.getExpectedKind() === '') {
+        const targets = options.getTargets();
+        if (!frame || targets.length === 0) {
             return 0;
         }
 
         const result = installPreviewEditing(
             frame,
-            options.getExpectedKind(),
-            options.getExpectedSlot?.() ?? '',
-            options.getFieldName(),
-            options.getLabels(),
+            targets,
+            options.getLabels,
             options.hasEditor,
             options.onReorder,
             options.onEdit,
-            options.onDismiss,
-            options.onFieldRequest
+            options.onDismiss
         );
         editing = result;
         if (result.count === 0 && result.reason) {
             options.onUnavailable?.(result.reason);
         }
         if (editingIndex !== null) {
-            result.markEditing?.(editingIndex);
+            result.markEditing?.(editingIndex.field, editingIndex.index);
         }
 
         return result.count;
     };
 
-    const markEditing = (index: number | null) => {
-        editingIndex = index;
-        editing?.markEditing?.(index);
+    const markEditing = (field: string, index: number | null) => {
+        editingIndex = index === null ? null : { field, index };
+        editing?.markEditing?.(field, index);
     };
 
-    const blockRect = (index: number): PreviewBlockRect | null => (
-        editing?.blockRect?.(index) ?? null
+    const blockRect = (field: string, index: number): PreviewBlockRect | null => (
+        editing?.blockRect?.(field, index) ?? null
     );
 
     const settle = (id: string, ok: boolean) => {
