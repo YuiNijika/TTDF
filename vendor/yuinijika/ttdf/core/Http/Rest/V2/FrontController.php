@@ -74,7 +74,9 @@ final class FrontController
 
     public function commentList(): never
     {
-        $this->public->comments();
+        // Public reads stay open, but the viewer identity is used by themes to
+        // narrow or widen the visible comment scope.
+        $this->public->comments(Auth::identity() ?? []);
     }
 
     /**

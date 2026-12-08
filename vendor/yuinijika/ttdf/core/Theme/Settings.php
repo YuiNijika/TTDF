@@ -6,6 +6,7 @@ namespace TTDF\Theme;
 
 use TTDF\Compat\Typecho;
 use TTDF\Framework;
+use TTDF\Hooks\Hooks;
 use TTDF\Http\Rest\Prefixes;
 use TTDF\Support\Color;
 use TTDF\Support\Escaper;
@@ -349,6 +350,13 @@ final class Settings
         $options = Options::instance();
         $options->ensureInstalled();
         $options->merge($validated);
+
+        /*
+         * Themes own their tables and migrations, but they must not run them on
+         * every front-end request. This is the single post-save extension point
+         * for idempotent schema work.
+         */
+        Hooks::doAction('framework.settings.saved', $validated, Typecho::themeName());
 
         return count($validated);
     }

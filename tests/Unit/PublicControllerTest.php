@@ -258,11 +258,124 @@ final class PublicControllerTest extends TestCase
 
         $query = $this->findQuery('table.comments', 'coid');
         self::assertCondition($query, 'cid = ?', [5]);
-        self::assertCondition($query, 'status = ?', ['approved']);
+        self::assertCondition($query, 'status IN ?', [['approved']]);
         self::assertSame('DESC', $query->orders[0]['order']);
         self::assertContains('mail', $query->fields);
         self::assertNotContains('ip', $query->fields);
         self::assertNotContains('agent', $query->fields);
+    }
+
+    public function testCommentScopeFilterWidensVisibilityAndKeepsPaginationInSql(): void
+    {
+        $_GET = ['cid' => '5'];
+        Db::$fetcher = static function (Query $query): array {
+            if (in_array('COUNT(*) AS num', $query->fields, true)) {
+                return [['num' => 3]];
+            }
+
+            if ($query->table === 'table.contents') {
+                return [[
+                    'cid' => 5,
+                    'title' => 'Post',
+                    'slug' => 'post',
+                    'created' => 1_700_000_000,
+                    'modified' => 1_700_000_000,
+                    'text' => 'Body',
+                    'commentsNum' => 1,
+                    'authorId' => 1,
+                    'type' => 'post',
+                ]];
+            }
+
+            if ($query->table === 'table.comments') {
+                return [[
+                    'coid' => 12,
+                    'cid' => 5,
+                    'author' => 'Alice',
+                    'text' => 'Participants only',
+                    'status' => 'private',
+                    'parent' => 0,
+                    'created' => 1_700_000_300,
+                    'authorId' => 3,
+                    'mail' => 'alice@example.test',
+                ]];
+            }
+
+            return [];
+        };
+
+        $seen = [];
+        Hooks::addFilter('rest.v2.comment.scope', static function (mixed $scope, int $cid, ?array $identity) use (&$seen): array {
+            $seen = ['cid' => $cid, 'uid' => (int) ($identity['uid'] ?? 0)];
+
+            return [
+                'statuses' => ['approved', 'private'],
+                'where' => ['(status <> ? OR coid IN (1, 2))', ['private']],
+            ];
+        });
+        Hooks::addFilter('rest.v2.comment.item', static function (array $item): array {
+            $item['private'] = ($item['status'] ?? '') === 'private';
+
+            return $item;
+        });
+
+        $payload = $this->capture(
+            static fn () => (new PublicController())->comments(['uid' => 3])
+        )->payload();
+
+        self::assertSame(['cid' => 5, 'uid' => 3], $seen);
+        self::assertSame('private', $payload['data'][0]['status']);
+        self::assertTrue($payload['data'][0]['private']);
+        self::assertArrayHasKey('html', $payload['data'][0]);
+        self::assertSame(3, $payload['meta']['total']);
+
+        $query = $this->findQuery('table.comments', 'coid');
+        self::assertCondition($query, 'cid = ?', [5]);
+        self::assertCondition($query, 'status IN ?', [['approved', 'private']]);
+        self::assertCondition($query, '(status <> ? OR coid IN (1, 2))', ['private']);
+
+        $count = $this->findQuery('table.comments', 'COUNT(*) AS num');
+        self::assertCondition($count, 'status IN ?', [['approved', 'private']]);
+    }
+
+    public function testCommentScopeFilterFailsClosedOnInvalidPayload(): void
+    {
+        $_GET = ['cid' => '5'];
+        Db::$fetcher = static function (Query $query): array {
+            if (in_array('COUNT(*) AS num', $query->fields, true)) {
+                return [['num' => 0]];
+            }
+
+            if ($query->table === 'table.contents') {
+                return [[
+                    'cid' => 5,
+                    'title' => 'Post',
+                    'slug' => 'post',
+                    'created' => 1_700_000_000,
+                    'modified' => 1_700_000_000,
+                    'text' => 'Body',
+                    'commentsNum' => 0,
+                    'authorId' => 1,
+                    'type' => 'post',
+                ]];
+            }
+
+            return [];
+        };
+
+        Hooks::addFilter('rest.v2.comment.scope', static fn (): array => [
+            'statuses' => ['', 'approved; DROP TABLE x', 42],
+            'where' => ['(a = ? AND b = ?)', ['only-one']],
+        ]);
+
+        $this->capture(static fn () => (new PublicController())->comments());
+
+        $query = $this->findQuery('table.comments', 'coid');
+        self::assertCondition($query, 'status IN ?', [['approved']]);
+        self::assertSame([], array_values(array_filter(
+            $query->wheres,
+            static fn (array $where): bool => str_contains($where['condition'], 'a = ?')
+        )));
     }
 
     public function testAttachmentsOnlyExposeVisibleParentsAndUnattachedFiles(): void

@@ -6,6 +6,7 @@ namespace TTDF\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
 use TTDF\Config\Config;
+use TTDF\Hooks\Hooks;
 use TTDF\Theme\Options;
 use TTDF\Theme\Schema;
 use TTDF\Theme\Settings;
@@ -21,6 +22,7 @@ final class SettingsTest extends TestCase
     protected function tearDown(): void
     {
         Options::reset();
+        Hooks::reset();
     }
 
     public function testValidationWhitelistsSchemaFields(): void
@@ -427,6 +429,25 @@ final class SettingsTest extends TestCase
             ['name' => 'alipay', 'data' => ['gateway' => 'https://pay.test']],
             ['name' => 'unknown', 'data' => ['gateway' => 'https://bad.test']],
         ]));
+    }
+
+    public function testSaveFiresOnePostSaveActionForThemeMigrations(): void
+    {
+        $store = new InMemoryOptionsStore();
+        $this->useOptions(new Options($store, 'Theme'));
+
+        $calls = [];
+        Hooks::addAction(
+            'framework.settings.saved',
+            static function (array $settings, string $theme) use (&$calls): void {
+                $calls[] = [$settings, $theme];
+            }
+        );
+
+        self::assertSame(1, Settings::save(['SubTitle' => 'Migrated']));
+        self::assertCount(1, $calls);
+        self::assertSame(['SubTitle' => 'Migrated'], $calls[0][0]);
+        self::assertIsString($calls[0][1]);
     }
 
     public function testSaveWritesOneJsonDocumentAndCreatesBackups(): void

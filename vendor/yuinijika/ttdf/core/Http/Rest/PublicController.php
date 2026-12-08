@@ -98,7 +98,12 @@ final class PublicController
         Response::success($this->terms('tag'));
     }
 
-    public function comments(): never
+    /**
+     * @param array<string, mixed>|null $identity Optional viewer identity.
+     *        Public comment listings must know who is reading before a theme can
+     *        widen the default `approved` scope to participant-only rows.
+     */
+    public function comments(?array $identity = null): never
     {
         $cid = Request::queryInt('cid', 0);
         if ($cid <= 0) {
@@ -112,43 +117,115 @@ final class PublicController
 
         [$page, $pageSize] = $this->pagination();
         $order = Request::queryString('order', 'asc') === 'desc' ? $this->sortDesc() : $this->sortAsc();
-        $total = $this->countComments($cid);
+        $total = $this->countComments($cid, $identity);
 
-        $select = $this->db->select(
-            'coid',
-            'cid',
-            'author',
-            'mail',
-            'url',
-            'text',
-            'status',
-            'parent',
-            'created',
-            'authorId'
-        )->from('table.comments')
-            ->where('cid = ?', $cid)
-            ->where('status = ?', 'approved')
-            ->order('created', $order)
+        $select = $this->commentScope(
+            $this->db->select(
+                'coid',
+                'cid',
+                'author',
+                'mail',
+                'url',
+                'text',
+                'status',
+                'parent',
+                'created',
+                'authorId',
+                'ownerId'
+            )->from('table.comments')->where('cid = ?', $cid),
+            $cid,
+            $identity
+        )->order('created', $order)
             ->offset(($page - 1) * $pageSize)
             ->limit($pageSize);
 
         $comments = [];
         foreach ($this->rows($select) as $row) {
             $mail = (string) ($row['mail'] ?? '');
-            $comments[] = [
+            $status = (string) ($row['status'] ?? 'approved');
+            $html = Typecho::commentHtml(Typecho::markdown((string) ($row['text'] ?? '')));
+            $item = [
                 'coid' => (int) ($row['coid'] ?? 0),
                 'cid' => (int) ($row['cid'] ?? 0),
                 'author' => (string) ($row['author'] ?? ''),
                 'avatar' => $mail !== '' ? Typecho::gravatarUrl($mail, 90) : '',
                 'url' => $this->safeUrl((string) ($row['url'] ?? '')),
-                'text' => Typecho::commentHtml(Typecho::markdown((string) ($row['text'] ?? ''))),
+                // `text` keeps the pre-5.0.9 HTML payload for API compatibility.
+                'text' => $html,
+                'html' => $html,
+                'status' => $status,
                 'parent' => (int) ($row['parent'] ?? 0),
                 'created' => $this->date($row['created'] ?? null),
                 'authorId' => (int) ($row['authorId'] ?? 0),
+                'ownerId' => (int) ($row['ownerId'] ?? 0),
             ];
+
+            $item = Hooks::applyFilters('rest.v2.comment.item', $item, $identity, $row);
+            $comments[] = is_array($item) ? $item : [];
         }
 
         Response::success($comments, $this->paginationMeta($page, $pageSize, $total));
+    }
+
+    /**
+     * Apply the viewer-aware comment scope to a listing or count query.
+     *
+     * The default stays `status = approved`. A theme opts in through the
+     * `rest.v2.comment.scope` filter and returns:
+     *
+     *   ['statuses' => ['approved', 'private'], 'where' => ['(sql ?)', [args]]]
+     *
+     * The framework always keeps the status restriction and ANDs the optional
+     * extra condition, so pagination and totals stay in SQL instead of being
+     * post-filtered in PHP.
+     *
+     * Typecho's column filter quotes every bare word in a where() string, so
+     * the extra condition must stay a plain boolean expression over columns and
+     * `IN ?` lists; subqueries belong in the framework, not in a filter.
+     *
+     * @param array<string, mixed>|null $identity
+     */
+    private function commentScope(Query $query, int $cid, ?array $identity): Query
+    {
+        $scope = Hooks::applyFilters('rest.v2.comment.scope', null, $cid, $identity);
+
+        $statuses = ['approved'];
+        $where = null;
+        if (is_array($scope)) {
+            $declared = $scope['statuses'] ?? null;
+            if (is_array($declared)) {
+                $normalized = [];
+                foreach ($declared as $status) {
+                    if (
+                        is_string($status)
+                        && preg_match('/^[A-Za-z][A-Za-z0-9_]*$/', $status) === 1
+                        && !in_array($status, $normalized, true)
+                    ) {
+                        $normalized[] = $status;
+                    }
+                }
+
+                if ($normalized !== []) {
+                    $statuses = $normalized;
+                }
+            }
+
+            $where = $scope['where'] ?? null;
+        }
+
+        $query->where('status IN ?', $statuses);
+
+        if (is_array($where) && isset($where[0]) && is_string($where[0])) {
+            $args = $where[1] ?? [];
+            if (
+                is_array($args)
+                && substr_count($where[0], '?') === count($args)
+            ) {
+                $query->where($where[0], ...$args);
+            }
+        }
+
+        return $query;
     }
 
     public function attachments(?int $authorId = null): never
@@ -265,11 +342,16 @@ final class PublicController
         }
     }
 
-    private function countComments(int $cid): int
+    /**
+     * @param array<string, mixed>|null $identity
+     */
+    private function countComments(int $cid, ?array $identity = null): int
     {
-        $select = $this->db->select('COUNT(*) AS num')->from('table.comments')
-            ->where('cid = ?', $cid)
-            ->where('status = ?', 'approved');
+        $select = $this->commentScope(
+            $this->db->select('COUNT(*) AS num')->from('table.comments')->where('cid = ?', $cid),
+            $cid,
+            $identity
+        );
 
         $row = $this->object($select);
         return (int) ($row->num ?? 0);
